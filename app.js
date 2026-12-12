@@ -417,6 +417,7 @@ function gearLabel(g) {
 function gears() {
   return (
     head("ギア", ib("plus", "editGear()", "ギアを追加"), true) +
+    btn(icon("download") + "取り込み", "importCode()", "soft wide") +
     "<small>所有ギア " +
     data.gear.length +
     " 点　購入額 " +
@@ -921,7 +922,7 @@ function settings() {
     head("設定", ib("x", "modal.close()", "閉じる")) +
     "<p>データはこのブラウザ内に保存されます。写真は縮小保存します。サイトデータの消去で記録も消えます。</p>" +
     btn("バックアップを書き出す", "backup()", "wide soft") +
-    "<small>地図 © OpenStreetMap contributors · 地名検索 国土地理院 · 気象 Open-Meteo<br>CAMP LOG 1.0</small>";
+    "<small>地図 © OpenStreetMap contributors · 地名検索 国土地理院 · 気象 Open-Meteo<br>CAMP LOG 1.1</small>";
   icons();
   modal.showModal();
 }
@@ -936,3 +937,126 @@ function backup() {
 }
 if (location.protocol !== "file:" && "serviceWorker" in navigator)
   navigator.serviceWorker.register("sw.js");
+
+async function readKit(file) {
+  if (!file?.size || file.size > 1000000)
+    throw Error("ギアのJSONファイルを選択してください");
+  try {
+    const list = JSON.parse(await file.text());
+    if (!Array.isArray(list) || !list.length || list.length > 1000)
+      throw Error();
+    const names = new Set();
+    return list.map((row) => {
+      const { name, cat, box, fixed, take } = row;
+      if (
+        ![name, cat, box].every(
+          (x) => typeof x === "string" && x.trim() && x.length <= 200,
+        ) ||
+        typeof fixed !== "boolean" ||
+        typeof take !== "boolean" ||
+        names.has(name)
+      )
+        throw Error();
+      names.add(name);
+      return { name, cat, box, fixed, take, kitId: "gear:" + name };
+    });
+  } catch {
+    throw Error("形式を確認してください。名前の重複は取り込めません。");
+  }
+}
+function importCode() {
+  form(
+    "ギアを取り込む",
+    field(
+      "gearfile",
+      "ギア一覧（JSON）",
+      "",
+      "file",
+      'required accept=".json,application/json"',
+    ) + "<small>選んだファイルは端末内で処理します。</small>",
+    async (f) => {
+      const kit = await readKit(f.gearfile);
+      return () => showKit(kit);
+    },
+    "内容を確認",
+  );
+}
+function showKit(kit) {
+  const fresh = init().gear;
+  const samples = data.gear.filter(
+    (g, i) =>
+      fresh[i] &&
+      g.name === fresh[i].name &&
+      g.cat === fresh[i].cat &&
+      g.box === "未分類" &&
+      !g.fixed &&
+      !g.photo &&
+      !g.price &&
+      !data.trips.some((a) => a.items[g.id]),
+  );
+  const pristine =
+    samples.length === defaults.length &&
+    data.gear.length === defaults.length &&
+    data.trips.length === 1;
+  const exists = (g) =>
+    data.gear.some((a) => a.kitId === g.kitId || a.name === g.name);
+  const pending = kit.filter((g) => !exists(g));
+  if (!pending.length) {
+    go(5);
+    toast("登録済みです。現在の設定を保持しました");
+    return;
+  }
+  const count = kit.filter((g) => g.take).length;
+  form(
+    "ギア " + kit.length + " 点",
+    "<h2>" +
+      esc(t.name || "今回のキャンプ") +
+      "</h2><p>今回 " +
+      count +
+      " 点　積みっぱなし " +
+      kit.filter((g) => g.fixed).length +
+      ' 点</p><p class="muted">新規追加 ' +
+      pending.length +
+      " 点。同じギアの設定は保持します。</p>" +
+      (samples.length
+        ? check(
+            "clean",
+            "未使用の初期サンプル " + samples.length + " 点を除く",
+            pristine,
+          )
+        : "") +
+      "<details><summary>取り込み内容を確認</summary>" +
+      kit
+        .map(
+          (g) =>
+            '<p class="item">' +
+            esc(g.name) +
+            "<br><small>" +
+            esc(g.cat) +
+            " · " +
+            esc(!g.take ? "今回は除外" : g.fixed ? "積みっぱなし" : g.box) +
+            "</small></p>",
+        )
+        .join("") +
+      "</details>",
+    (f) => {
+      if (!db) throw Error("端末への保存が無効です");
+      if (f.clean) {
+        data.gear = data.gear.filter((g) => !samples.includes(g));
+        for (const g of samples)
+          for (const a of data.trips) delete a.items[g.id];
+      }
+      for (const { take, ...item } of pending) {
+        const g = { ...item, id: uid() };
+        data.gear.push(g);
+        if (take) t.items[g.id] = g.fixed;
+      }
+      return () => {
+        only = false;
+        go(1);
+        toast(pending.length + " 点を追加しました");
+      };
+    },
+    "この端末に追加",
+  );
+}
